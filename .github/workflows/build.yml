@@ -7,7 +7,12 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - run: if [ -f WERouter.zip ]; then unzip -o WERouter.zip; fi
+        with:
+          fetch-depth: 0
+      - run: |
+          z=$(git log --name-only --diff-filter=AM --format= -- '*.zip' | grep -m1 .)
+          echo "Building $z"
+          unzip -o "$z"
       - run: brew install xcodegen
       - name: Prepare icon
         run: |
