@@ -1,7 +1,9 @@
-name: Build IPA
+name: Build apps
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-26
@@ -29,3 +31,26 @@ jobs:
         with:
           name: WERouter-ipa
           path: WERouter.ipa
+  mac:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Build Mac
+        working-directory: mac
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project WERouterMac.xcodeproj -scheme WERouter -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tee mac.log
+          app=build/Build/Products/Release/WERouter.app
+          codesign --force --deep --sign - "$app"
+          ditto -c -k --keepParent "$app" ../WERouter-Mac.zip
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create build-${{ github.run_number }} WERouter-Mac.zip --title "WE Router Mac ${{ github.run_number }}" --notes "Automatic build" --latest
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -E "error:" mac/mac.log | sort -u | head -10 | while read -r line; do echo "::error::$line"; done
