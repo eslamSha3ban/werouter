@@ -161,9 +161,8 @@ struct HomeView: View {
             HStack(spacing: 14) {
                 Stat(title: tr("متصل", "Online"), value: "\(model.onlineCount)", icon: "wifi", color: .green)
                 Stat(title: tr("محظور", "Blocked"), value: "\(model.blocked.count)", icon: "hand.raised.fill", color: .red)
-                Stat(title: tr("استهلاك النهارده", "Used today"), value: bytesText(model.today), icon: "arrow.down.circle.fill")
-                Stat(title: tr("متبقي في الباقة", "Plan left"),
-                     value: model.quota.map { String(format: "%.1f GB", $0.remain) } ?? "—", icon: "chart.pie.fill", color: .cyan)
+                Stat(title: tr("تحميل النهارده", "Down today"), value: bytesText(model.today.down), icon: "arrow.down.circle.fill")
+                Stat(title: tr("رفع النهارده", "Up today"), value: bytesText(model.today.up), icon: "arrow.up.circle.fill", color: .cyan)
             }
             Card(title: tr("متصلين دلوقتي", "Online now"), icon: "dot.radiowaves.left.and.right") {
                 if model.onlineCount == 0 {
