@@ -67,8 +67,8 @@ struct MenuPanel: View {
                     .buttonStyle(.plain)
             }
             row(tr("أجهزة متصلة", "Online devices"), "\(model.onlineCount)")
-            row(tr("تحميل النهارده", "Downloaded today"), bytesText(model.today.down))
-            row(tr("رفع النهارده", "Uploaded today"), bytesText(model.today.up))
+            row(tr("استهلاك النهارده", "Used today"), bytesText(model.today))
+            if let q = model.quota { row(tr("متبقي في الباقة", "Plan left"), String(format: "%.1f GB", q.remain)) }
             Divider()
             Button(tr("افتح التطبيق", "Open app")) {
                 openWindow(id: "main")

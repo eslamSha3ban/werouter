@@ -19,39 +19,24 @@ enum Store {
     }
 }
 
-struct DayUsage: Codable {
-    var down: UInt64 = 0
-    var up: UInt64 = 0
-}
-
-/// Daily totals built from the router's running byte counters.
+/// Daily totals built from the "used" figure of the WE account.
 struct UsageLog: Codable {
-    var lastDown: UInt64?
-    var lastUp: UInt64?
+    var lastUsed: Double?
     var lastDate: Date?
-    var days: [String: DayUsage] = [:]
+    /// Bytes used per day.
+    var days: [String: UInt64] = [:]
 
     static func key(_ date: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    mutating func add(down: UInt64, up: UInt64, now: Date = Date()) {
-        defer { lastDown = down; lastUp = up; lastDate = now }
-        guard let oldDown = lastDown, let oldUp = lastUp, let oldDate = lastDate,
-              now.timeIntervalSince(oldDate) < 86_400 else { return }
-        var day = days[Self.key(now)] ?? DayUsage()
-        day.down += Self.delta(oldDown, down)
-        day.up += Self.delta(oldUp, up)
-        days[Self.key(now)] = day
-    }
-
-    /// A smaller value means the 32-bit counter wrapped, or the router restarted.
-    static func delta(_ old: UInt64, _ new: UInt64) -> UInt64 {
-        if new >= old { return new - old }
-        let wrap: UInt64 = 1 << 32
-        if old > wrap / 4 * 3 && old < wrap && new < wrap / 4 { return wrap - old + new }
-        return 0
+    mutating func add(used: Double, now: Date = Date()) {
+        defer { lastUsed = used; lastDate = now }
+        guard let old = lastUsed, let date = lastDate, now.timeIntervalSince(date) < 129_600 else { return }
+        // A smaller figure means the plan renewed.
+        let gigabytes = used >= old ? used - old : used
+        days[Self.key(now), default: 0] += UInt64(max(0, gigabytes) * 1_000_000_000)
     }
 }
 

@@ -241,17 +241,6 @@ actor RouterClient {
         return result
     }
 
-    /// Total bytes through the internet connection since it came up.
-    func wanBytes() async -> (down: UInt64, up: UInt64)? {
-        guard let text = await details("/html/bbsp/waninfo/waninfo.asp") else { return nil }
-        var best: (down: UInt64, up: UInt64)?
-        for a in args(text, "WANStats") where a.count >= 7 {
-            guard let down = UInt64(a[6]), let up = UInt64(a[2]) else { continue }
-            if best == nil || down + up > best!.down + best!.up { best = (down, up) }
-        }
-        return best
-    }
-
     func uptime() async -> Int? {
         guard let text = await details("/html/ssmp/deviceinfo/deviceinfo.asp") else { return nil }
         return matches(text, "uptime\\s*=\\s*'(\\d+)'").first.flatMap { $0.count > 1 ? Int($0[1]) : nil }

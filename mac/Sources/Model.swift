@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import WebKit
 
 /// Returns the Arabic or English text for the chosen language.
 func tr(_ ar: String, _ en: String) -> String {
@@ -12,6 +13,11 @@ struct Line: Codable, Identifiable, Equatable {
     var vault: String
 }
 
+extension Line {
+    var quotaFile: String { "quota-" + vault + ".json" }
+    var usageFile: String { "we-usage-" + vault + ".json" }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var lines: [Line] = []
@@ -22,7 +28,9 @@ final class AppModel: ObservableObject {
     @Published var names: [String: String] = [:]
     @Published var newMacs: Set<String> = []
     @Published var usage = UsageLog()
-    @Published var hasCounters: Bool?
+    @Published var quota: Quota?
+    @Published var fetchingQuota = false
+    @Published var needsLogin = false
     @Published var uptime: Int?
     @Published var speeds: [SpeedRecord] = []
     @Published var busy = false
@@ -37,10 +45,13 @@ final class AppModel: ObservableObject {
     private var queue: Task<Void, Never>?
     private var pending = 0
     private var timer: Task<Void, Never>?
+    private let fetcher = WEFetcher()
+    private var fetchID = UUID()
+    private var lastFetch = Date.distantPast
 
     var line: Line? { lines.first { $0.id == currentID } ?? lines.first }
     var onlineCount: Int { devices.filter(\.online).count }
-    var today: DayUsage { usage.days[UsageLog.key(Date())] ?? DayUsage() }
+    var today: UInt64 { usage.days[UsageLog.key(Date())] ?? 0 }
 
     init() {
         lines = Store.read([Line].self, "lines.json") ?? []
@@ -54,6 +65,7 @@ final class AppModel: ObservableObject {
             Store.write(self.speeds, "speeds.json")
         }
         loadUsage()
+        if let line, WELogin(vault: line.vault).saved != nil { DispatchQueue.main.async { self.refreshQuota() } }
         timer = Task { [weak self] in
             var last = Date.distantPast
             while !Task.isCancelled {
@@ -62,6 +74,10 @@ final class AppModel: ObservableObject {
                 if every > 0, Date().timeIntervalSince(last) >= Double(every) {
                     last = Date()
                     self.refresh()
+                }
+                // WE updates its figures slowly, so twice an hour is enough.
+                if self.quota != nil, Date().timeIntervalSince(self.lastFetch) >= 1800 {
+                    self.refreshQuota()
                 }
                 try? await Task.sleep(for: .seconds(5))
             }
@@ -121,13 +137,18 @@ final class AppModel: ObservableObject {
         currentID = new.id
         persist()
         devices = []; stats = [:]; blocked = []; newMacs = []
-        hasCounters = nil; uptime = nil; updated = nil; connected = false; status = ""
+        stopFetching(); needsLogin = false; lastFetch = .distantPast; uptime = nil; updated = nil; connected = false; status = ""
         loadUsage()
         refresh(manual: true)
+        if quota != nil || WELogin(vault: new.vault).saved != nil { refreshQuota() }
     }
 
     func delete(_ old: Line) {
         Vault.delete(old.vault)
+        stopFetching()
+        WELogin(vault: old.vault).delete()
+        try? FileManager.default.removeItem(at: Store.folder.appendingPathComponent(old.quotaFile))
+        Task { try? await WKWebsiteDataStore.remove(forIdentifier: old.id) }
         TrustDelegate.forget(old.vault)
         defaults.removeObject(forKey: "failed-" + old.vault)
         lines.removeAll { $0.id == old.id }
@@ -181,18 +202,12 @@ final class AppModel: ObservableObject {
         let list = try await router.devices()
         let blockedList = try await router.blockedMacs()
         let details = await router.deviceStats()
-        let bytes = await router.wanBytes()
         let up = await router.uptime()
         guard self.line?.id == line.id else { return }
         devices = list
         blocked = blockedList
         stats = details
         uptime = up
-        hasCounters = bytes != nil
-        if let bytes {
-            usage.add(down: bytes.down, up: bytes.up)
-            Store.write(usage, "usage-" + line.vault + ".json")
-        }
         connected = true
         status = ""
         updated = Date()
@@ -200,7 +215,60 @@ final class AppModel: ObservableObject {
     }
 
     private func loadUsage() {
-        usage = line.flatMap { Store.read(UsageLog.self, "usage-" + $0.vault + ".json") } ?? UsageLog()
+        usage = line.flatMap { Store.read(UsageLog.self, $0.usageFile) } ?? UsageLog()
+        quota = line.flatMap { Store.read(Quota.self, $0.quotaFile) }
+    }
+
+    // MARK: WE account
+
+    func refreshQuota(manual: Bool = false) {
+        guard let line, !fetchingQuota else { return }
+        if manual { defaults.removeObject(forKey: WELogin(vault: line.vault).failedKey) }
+        needsLogin = false
+        fetchingQuota = true
+        lastFetch = Date()
+        let id = UUID()
+        fetchID = id
+        fetcher.start(storeID: line.id, vault: line.vault) { [weak self] quota in
+            self?.received(quota, for: line)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(45))
+            guard fetchID == id, fetchingQuota else { return }
+            stopFetching()
+            needsLogin = true
+        }
+    }
+
+    func stopFetching() {
+        fetcher.stop()
+        fetchingQuota = false
+        fetchID = UUID()
+    }
+
+    func received(_ new: Quota, for target: Line) {
+        guard lines.contains(target) else { return }
+        var log = Store.read(UsageLog.self, target.usageFile) ?? UsageLog()
+        log.add(used: new.used)
+        Store.write(log, target.usageFile)
+        Store.write(new, target.quotaFile)
+        guard target.id == line?.id else { return }
+        usage = log
+        quota = new
+        needsLogin = false
+        stopFetching()
+    }
+
+    /// New sign-in details: drop the old WE session first.
+    func saveWELogin(user: String, password: String) {
+        guard let line else { return }
+        stopFetching()
+        WELogin(vault: line.vault).save(user: user, password: password)
+        Task {
+            await WKWebsiteDataStore(forIdentifier: line.id)
+                .removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            refreshQuota(manual: true)
+        }
     }
 
     private func noticeNewDevices(_ line: Line) {
